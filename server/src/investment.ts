@@ -26,8 +26,12 @@ export interface InvestmentFeed {
   quote(ctx: Ctx, symbol: string): Promise<unknown>;
 }
 
+function isOwnerViewer(ctx: Ctx) {
+  return !!ctx.viewer && "isOwner" in ctx.viewer && ctx.viewer.isOwner === true;
+}
+
 function ownerDb(ctx: Ctx) {
-  if (!ctx.viewer || !("isOwner" in ctx.viewer) || ctx.viewer.isOwner !== true) {
+  if (!isOwnerViewer(ctx)) {
     throw new Error("投资计划和邮件操作仅限 Space 所有者及其授权任务。");
   }
   return ctx.db<typeof schema>();
@@ -560,6 +564,26 @@ export function createInvestmentActions(feed: InvestmentFeed) {
         runs: z.array(z.object({ kind: z.string(), status: z.string(), detail: z.string(), at: z.number() })),
       }),
       async handler(ctx) {
+        // 只读总览对非所有者查看者优雅降级：返回未配置状态而非抛错（页面
+        // 首屏会调用本接口，非所有者上下文不应产生 500）；全部写操作与
+        // 领取/回写仍经 ownerDb 严格限定所有者及其授权任务。
+        if (!isOwnerViewer(ctx)) {
+          return {
+            signals: [],
+            mail: [],
+            pendingUrgent: 0,
+            pendingDigest: 0,
+            openRisks: [],
+            health: {
+              jobs: (["price", "halt", "sec", "mail"] as const).map((job) => ({
+                job, state: "unconfigured" as const, attemptedAt: null, lastSuccessAt: null, detail: "",
+              })),
+              qqTestConfirmedAt: null,
+              qqTestFresh: false,
+            },
+            runs: [],
+          };
+        }
         const db = ownerDb(ctx);
         const now = Date.now();
         const session = feed.sessionAt(new Date(now));

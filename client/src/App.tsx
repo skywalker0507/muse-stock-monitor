@@ -128,7 +128,7 @@ function MdLite({ text }: { text: string }) {
 
 type Alert = Dashboard["alerts"][number];
 type Earnings = Dashboard["earnings"][number];
-type Tab = "overview" | "stocks" | "positions" | "reports" | "news" | "rules" | "system" | "alerts" | "investing" | "plan";
+type Tab = "overview" | "stocks" | "positions" | "reports" | "news" | "rules" | "system" | "alerts" | "investing" | "plan" | "judgments" | "evolution";
 type StockView = "all" | "core" | "opportunity" | "custom" | "triggered" | "research";
 type OpenStock = (symbol: string) => void;
 
@@ -681,6 +681,7 @@ function NewsTab({ data, onBack }: { data: Dashboard; onBack: () => void }) {
   const [date, setDate] = useState("");
   const [timing, setTiming] = useState("");
   const [eps, setEps] = useState("");
+  const [addError, setAddError] = useState("");
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["dashboard"] });
   const add = useMutation({
     mutationFn: () => api.addEarnings({ symbol: symbol.trim().toUpperCase(), reportDate: date, timing, epsEst: eps.trim(), note: "" }),
@@ -712,12 +713,13 @@ function NewsTab({ data, onBack }: { data: Dashboard; onBack: () => void }) {
         </Heading>
         {managing ? <button type="button" className="monitor-secondary mb-2" onClick={() => setAdding(!adding)}>添加财报</button> : null}
         {adding ? (
-          <form className="monitor-panel mb-3 flex flex-wrap gap-2 p-3" onSubmit={(e) => { e.preventDefault(); if (symbol.trim() && date) add.mutate(); }}>
+          <form className="monitor-panel mb-3 flex flex-wrap gap-2 p-3" onSubmit={(e) => { e.preventDefault(); if (!symbol.trim()) { setAddError("请输入股票代码"); return; } if (!date) { setAddError("请选择财报日期"); return; } setAddError(""); add.mutate(); }}>
             <input {...FIELDS.addEarnings.symbol} className="monitor-input w-24" aria-label="财报股票代码" placeholder="代码" required value={symbol} onChange={(e) => setSymbol(e.target.value.toUpperCase())} />
             <input {...FIELDS.addEarnings.reportDate} type="date" className="monitor-input" aria-label="财报日期" required value={date} onChange={(e) => setDate(e.target.value)} />
             <select className="monitor-input" value={timing} aria-label="财报时点" onChange={(e) => setTiming(e.target.value)}><option value="">时段待核实</option><option>盘前</option><option>盘后</option></select>
             <input {...FIELDS.addEarnings.epsEst} className="monitor-input w-28" aria-label="预期 EPS" placeholder="预期 EPS" value={eps} onChange={(e) => setEps(e.target.value)} />
             <button type="submit" className="monitor-primary" disabled={add.isPending}>保存</button>
+            {addError ? <p role="alert" className="w-full text-sm text-[var(--up)]">{addError}</p> : null}
             {add.error ? <p role="alert" className="w-full text-sm text-[var(--up)]">{add.error.message}</p> : null}
           </form>
         ) : null}
@@ -763,7 +765,7 @@ function reportHighlights(content: string) {
 
 function ReportsTab({ data }: { data: Dashboard }) {
   const queryClient = useQueryClient();
-  const [kind, setKind] = useState<"daily" | "weekly">(data.reports[0]?.kind === "weekly" ? "weekly" : "daily");
+  const [kind, setKind] = useState<"daily" | "weekly" | "premarket">(data.reports[0]?.kind === "weekly" ? "weekly" : data.reports[0]?.kind === "premarket" ? "premarket" : "daily");
   const [chosen, setChosen] = useState<number | null>(null);
   const [showActions, setShowActions] = useState(false);
   const reports = data.reports.filter((report) => report.kind === kind);
@@ -780,15 +782,15 @@ function ReportsTab({ data }: { data: Dashboard }) {
     <>
       <Heading title="报告"><button type="button" className="monitor-link" aria-expanded={showActions} onClick={() => setShowActions(!showActions)}>报告操作</button></Heading>
       <div className="monitor-filters">
-        {([["daily", "日报"], ["weekly", "周报"]] as const).map(([value, label]) => <button type="button" key={value} aria-pressed={kind === value} disabled={gen.isPending} onClick={() => { setKind(value); setChosen(null); }}>{label}</button>)}
+        {([["daily", "日报"], ["premarket", "盘前"], ["weekly", "周报"]] as const).map(([value, label]) => <button type="button" key={value} aria-pressed={kind === value} disabled={gen.isPending} onClick={() => { setKind(value); setChosen(null); }}>{label}</button>)}
       </div>
       {showActions ? (
         <div className="flex flex-wrap items-center gap-3">
-          <button type="button" className="monitor-secondary" disabled={gen.isPending} onClick={() => gen.mutate()}>{gen.isPending ? "生成中…" : kind === "daily" ? "生成日报" : "生成周报"}</button>
+          <button type="button" className="monitor-secondary" disabled={gen.isPending} onClick={() => gen.mutate()}>{gen.isPending ? "生成中…" : kind === "daily" ? "生成日报" : kind === "premarket" ? "生成盘前报告" : "生成周报"}</button>
           {gen.error ? <span role="alert" className="text-sm text-[var(--up)]">{gen.error.message}</span> : null}
         </div>
       ) : null}
-      {!active ? <Empty>暂无{kind === "daily" ? "日报" : "周报"}。</Empty> : (
+      {!active ? <Empty>暂无{kind === "daily" ? "日报" : kind === "premarket" ? "盘前报告" : "周报"}。</Empty> : (
         <>
           <Panel className="space-y-3 p-4">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -976,8 +978,241 @@ function SystemTab({ data, openAlerts, openInvesting }: { data: Dashboard; openA
   );
 }
 
+// ---------- 判断跟踪与系统演进（自 v6/v7 界面移植保留） ----------
+
+function SectionTitle({ children, extra }: { children: ReactNode; extra?: string }) {
+  return (
+    <div className="monitor-heading">
+      <h2>{children}</h2>
+      {extra ? <span className="text-right text-xs text-[var(--dim)]">{extra}</span> : null}
+    </div>
+  );
+}
+
+function JudgmentsTab() {
+  const queryClient = useQueryClient();
+  const [symbol, setSymbol] = useState("");
+  const [content, setContent] = useState("");
+  const [error, setError] = useState("");
+  const q = useQuery({ queryKey: ["judgments"], queryFn: () => api.getJudgments({}) });
+  const add = useMutation({
+    mutationFn: () => api.addJudgment({ symbol: symbol.trim().toUpperCase(), content: content.trim() }),
+    onSuccess: () => {
+      setSymbol("");
+      setContent("");
+      setError("");
+      queryClient.invalidateQueries({ queryKey: ["judgments"] });
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "记录失败"),
+  });
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!symbol.trim()) { setError("请输入代码"); return; }
+    if (!content.trim()) { setError("请填写判断内容"); return; }
+    add.mutate();
+  };
+  const rows = q.data?.judgments ?? [];
+  const retCell = (v: number | null, due?: string | null) =>
+    v == null
+      ? due
+        ? `—（${due.slice(5)} 到期）`
+        : "—"
+      : <span className={`num ${chgColor(v)}`}>{v >= 0 ? "+" : ""}{v.toFixed(2)}%</span>;
+  return (
+    <div className="grid gap-4">
+      <SectionTitle extra="按交易日历计算（跳过休市日），未到期注明到期日">历史判断与有效性</SectionTitle>
+      {q.isPending ? (
+        <p className="text-sm text-[var(--dim)]">加载中…</p>
+      ) : rows.length === 0 ? (
+        <p className="text-sm leading-6 text-[var(--dim)]">
+          暂无判断记录。每次生成日报/盘前报告时，「今日最值得关注的标的」会自动写入判断跟踪；也可以在下方手动记录自己的判断。系统不会编造历史判断。
+        </p>
+      ) : (
+        <div className="space-y-2">
+          {rows.map((j) => (
+            <div key={j.id} className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
+              <div className="flex flex-wrap items-baseline gap-x-2">
+                <span className="num whitespace-nowrap font-semibold text-[var(--text)]">{j.symbol}</span>
+                <span className="text-xs text-[var(--dim)]">{j.judgedDate}（美东）</span>
+                <span className="rounded bg-[var(--surface2)] px-1.5 py-0.5 text-xs text-[var(--dim)]">{j.source === "manual" ? "手动记录" : "报告判断"}</span>
+                <span className="num text-xs text-[var(--dim)]">依据价 {j.basisPrice == null ? "不可用" : `$${j.basisPrice.toFixed(2)}`}{j.basisDd != null ? ` · 当时回撤 ${j.basisDd.toFixed(1)}%` : ""}</span>
+              </div>
+              <p className="mt-1 text-sm leading-6 text-[var(--text)]">{j.content}</p>
+              <div className="num mt-1 flex flex-wrap gap-x-4 text-xs text-[var(--dim)]">
+                <span>判断后 1 日：{retCell(j.ret1d, j.ret1dDue)}</span>
+                <span>5 日：{retCell(j.ret5d, j.ret5dDue)}</span>
+                <span>20 日：{retCell(j.ret20d, j.ret20dDue)}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      <form onSubmit={submit} className="flex flex-wrap gap-2">
+        <input
+          {...FIELDS.addJudgment.symbol}
+          aria-label="判断标的代码"
+          placeholder="代码"
+          value={symbol}
+          onChange={(e) => setSymbol(e.target.value.toUpperCase())}
+          className="num w-24 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 text-[var(--text)]"
+        />
+        <input
+          {...FIELDS.addJudgment.content}
+          aria-label="判断内容"
+          placeholder="判断内容（如：回撤主要来自估值回归，等待站回 MA20 确认）"
+          value={content}
+          onChange={(e) => setContent(e.target.value)}
+          className="min-w-52 flex-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 text-[var(--text)]"
+        />
+        <button type="submit" disabled={add.isPending} className="rounded-[var(--radius)] bg-[var(--accent)] px-4 font-medium text-black disabled:opacity-50">记录判断</button>
+      </form>
+      {error ? <p className="text-sm text-[var(--up)]">{error}</p> : null}
+    </div>
+  );
+}
+
+type Evolution = ApiResponse<typeof api, "getEvolution">;
+type EvolutionItem = Evolution["items"][number];
+
+const EVO_STATUS_CLS: Record<string, string> = {
+  已部署: "bg-[var(--down)] text-white",
+  进行中: "bg-[var(--accent)] text-black",
+  观察中: "bg-[var(--accent)] text-black",
+  待办: "bg-[var(--surface2)] text-[var(--dim)] border border-[var(--border)]",
+};
+
+function EvolutionItemCard({ item }: { item: EvolutionItem }) {
+  return (
+    <div className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="num text-sm font-semibold text-[var(--text)]">{item.code}</span>
+        <span className={`rounded px-1.5 py-0.5 text-xs font-medium ${EVO_STATUS_CLS[item.status] ?? EVO_STATUS_CLS["待办"]}`}>{item.status}</span>
+        <span className="rounded bg-[var(--surface2)] px-1.5 py-0.5 text-xs text-[var(--dim)]">优先级 {item.priority}</span>
+        <span className="text-xs text-[var(--dim)]">发现于 {item.discoveredAt}</span>
+      </div>
+      <p className="mt-1.5 text-sm font-medium leading-6 text-[var(--text)]">{item.title}</p>
+      <dl className="mt-1 space-y-1 text-xs leading-5 text-[var(--dim)]">
+        {item.impact ? <div><dt className="inline font-medium text-[var(--text)]">影响：</dt><dd className="inline">{item.impact}</dd></div> : null}
+        {item.evidence ? <div><dt className="inline font-medium text-[var(--text)]">证据：</dt><dd className="inline">{item.evidence}</dd></div> : null}
+        {item.plan ? <div><dt className="inline font-medium text-[var(--text)]">方案：</dt><dd className="inline">{item.plan}</dd></div> : null}
+        {item.acceptance ? <div><dt className="inline font-medium text-[var(--text)]">验收标准：</dt><dd className="inline">{item.acceptance}</dd></div> : null}
+        {item.result ? <div><dt className="inline font-medium text-[var(--text)]">实施结果：</dt><dd className="inline">{item.result}</dd></div> : null}
+      </dl>
+    </div>
+  );
+}
+
+function EvolutionTab() {
+  const q = useQuery({ queryKey: ["evolution"], queryFn: () => api.getEvolution({}) });
+  if (q.isPending) return <p className="text-sm text-[var(--dim)]">正在加载系统演进信息…</p>;
+  if (q.error || !q.data) return <p className="text-sm text-[var(--up)]">系统演进信息加载失败，请稍后重试。</p>;
+  const e = q.data;
+  const deployed = e.items.filter((i) => i.status === "已部署");
+  const open = e.items.filter((i) => i.status !== "已部署");
+  return (
+    <div className="grid gap-4">
+      <section>
+        <SectionTitle>当前系统版本</SectionTitle>
+        <div className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
+          <p className="text-base font-semibold text-[var(--text)]">{e.version}</p>
+          <p className="mt-1 text-sm leading-6 text-[var(--dim)]">{e.versionNote}</p>
+        </div>
+      </section>
+
+      <section>
+        <SectionTitle extra="状态与时间均来自真实运行记录">系统健康状态</SectionTitle>
+        <div className="divide-y divide-[var(--border)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]">
+          {e.health.map((h) => (
+            <div key={h.name} className="px-3 py-2.5 text-sm">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="font-medium text-[var(--text)]">{h.name}</span>
+                <span className="text-xs text-[var(--dim)]">最近成功：{h.lastSuccessAt ? fmtTime(h.lastSuccessAt) : "—"}</span>
+              </div>
+              <p className="mt-0.5 text-xs leading-5 text-[var(--dim)]">{h.state}</p>
+              <p className="text-xs leading-5 text-[var(--dim)]">来源：{h.source} · 最后尝试：{h.lastAttemptAt ? fmtTime(h.lastAttemptAt) : "—"}（北京时间）</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section>
+        <SectionTitle extra="未完成的任务即当前已知问题">已知问题</SectionTitle>
+        {open.length === 0 ? (
+          <p className="text-sm text-[var(--dim)]">当前无未完成任务。</p>
+        ) : (
+          <div className="space-y-1.5">
+            {open.map((i) => (
+              <p key={i.code} className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm leading-6 text-[var(--text)]">
+                <span className="num font-medium">{i.code}</span> {i.title}
+                <span className="block text-xs leading-5 text-[var(--dim)]">{i.impact}</span>
+              </p>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section>
+        <SectionTitle extra={`共 ${e.items.length} 条 · 已部署 ${deployed.length} 条`}>改进任务池</SectionTitle>
+        <div className="space-y-2">
+          {e.items.map((i) => <EvolutionItemCard key={i.code} item={i} />)}
+        </div>
+      </section>
+
+      {e.qualityLogs.length > 0 ? (
+        <section>
+          <SectionTitle extra="由确定性校验拦截的可疑数值（IMP-002）">数据质量日志</SectionTitle>
+          <div className="divide-y divide-[var(--border)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]">
+            {e.qualityLogs.map((l, idx) => (
+              <div key={idx} className="px-3 py-2.5">
+                <p className="text-xs leading-5 text-[var(--text)]">{l.detail}</p>
+                <p className="num mt-0.5 text-xs text-[var(--dim)]">{fmtTime(l.finishedAt)}（北京时间）</p>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      <section>
+        <SectionTitle>已完成改进与变更日志</SectionTitle>
+        <div className="space-y-2">
+          {e.changelog.map((c) => (
+            <div key={c.version} className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
+              <p className="text-sm font-semibold text-[var(--text)]"><span className="num">{c.version}</span> <span className="ml-1 text-xs font-normal text-[var(--dim)]">{c.date}</span></p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5 text-xs leading-5 text-[var(--dim)]">
+                {c.changes.map((ch, idx) => <li key={idx}>{ch}</li>)}
+              </ul>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section>
+        <SectionTitle>测试结果</SectionTitle>
+        <div className="divide-y divide-[var(--border)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]">
+          {e.testResults.map((t) => (
+            <div key={t.name} className="px-3 py-2.5 text-sm">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="font-medium text-[var(--text)]">{t.name}</span>
+                <span className="text-xs text-[var(--dim)]">{t.result}</span>
+              </div>
+              <p className="mt-0.5 text-xs leading-5 text-[var(--dim)]">{t.note}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section>
+        <SectionTitle>下一阶段计划</SectionTitle>
+        <ul className="list-disc space-y-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] py-3 pl-8 pr-3 text-sm leading-6 text-[var(--text)]">
+          {e.nextPlan.map((p, idx) => <li key={idx}>{p}</li>)}
+        </ul>
+      </section>
+    </div>
+  );
+}
+
 const TABS = [
-  ["overview", "首页"], ["stocks", "自选"], ["positions", "持仓"], ["reports", "报告"],
+  ["overview", "首页"], ["stocks", "自选"], ["positions", "持仓"], ["reports", "报告"], ["investing", "投资信号"],
 ] as const;
 
 let autoRefreshTried = false;
@@ -1015,7 +1250,7 @@ export function App() {
     setPlanSymbol(symbol);
     navigate("plan");
   }
-  const activeTab = tab === "news" ? "stocks" : ["alerts", "investing", "plan"].includes(tab) ? "overview" : tab;
+  const activeTab = tab === "news" ? "stocks" : tab === "plan" ? "investing" : ["alerts", "judgments", "evolution"].includes(tab) ? "overview" : tab;
   return (
     <div className="monitor-app">
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
@@ -1032,8 +1267,11 @@ export function App() {
             <details className="monitor-settings" key={tab}>
               <summary className="monitor-secondary">设置</summary>
               <div className="monitor-panel monitor-settings-menu">
+                <button type="button" onClick={(e) => { e.currentTarget.closest("details")?.removeAttribute("open"); navigate("investing"); }}>投资信号</button>
                 <button type="button" onClick={(e) => { e.currentTarget.closest("details")?.removeAttribute("open"); navigate("rules"); }}>监控规则</button>
                 <button type="button" onClick={(e) => { e.currentTarget.closest("details")?.removeAttribute("open"); navigate("system"); }}>系统状态</button>
+                <button type="button" onClick={(e) => { e.currentTarget.closest("details")?.removeAttribute("open"); navigate("judgments"); }}>判断跟踪</button>
+                <button type="button" onClick={(e) => { e.currentTarget.closest("details")?.removeAttribute("open"); navigate("evolution"); }}>系统演进</button>
               </div>
             </details>
           </div>
@@ -1059,6 +1297,8 @@ export function App() {
             {tab === "alerts" ? <AlertsTab data={data} openStock={openStock} onBack={() => navigate("overview")} /> : null}
             {tab === "rules" ? <RulesTab data={data} /> : null}
             {tab === "system" ? <SystemTab data={data} openAlerts={() => navigate("alerts")} openInvesting={() => navigate("investing")} /> : null}
+            {tab === "judgments" ? <JudgmentsTab /> : null}
+            {tab === "evolution" ? <EvolutionTab /> : null}
           </>
         ) : null}
       </main>

@@ -15,7 +15,7 @@
 
 ## 安装和任务
 
-1. 保留既有 slug 和数据库。合入源码并依序应用 `0004_investment_signals_and_mail.sql` 与 `0005_market_evidence_and_risk_health.sql`，由 Muse 构建工具执行 build → audit → 发布。以 Space 所有者及其授权任务分别验证新增 Action 的身份和可调用性。
+1. 保留既有 slug 和数据库。合入源码并依序应用投资迁移（仓库编号 0004/0005；合入本 Space 时因与既有迁移冲突已重新编号为 `0006_investment_plans_signals_and_mail_queue.sql` 与 `0007_market_evidence_columns_and_legacy_backfill.sql`），由 Muse 构建工具执行 build → audit → 发布。以 Space 所有者及其授权任务分别验证新增 Action 的身份和可调用性。
 2. 把 `scripts/collect_investment_events.py` 放进 Muse VM 的工作区。在 Muse 私密设置中配置 `SEC_EDGAR_USER_AGENT`，值为服务名称加维护者联系方式。QQ 收件地址与已授权的邮件连接器放在 Muse 任务配置中。
 3. 在 Muse 主助手上安排价格与官方事件检查。先实测能支持的间隔，再记录实际检测和邮件延迟。常规时段至少覆盖开盘第一小时，公告轮询应覆盖你关心的盘后时段。每天收盘后的摘要任务也可以合并到已有盘后任务，但发送由有连接器的主助手执行。
 

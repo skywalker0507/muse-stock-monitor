@@ -31,7 +31,7 @@ export const quotes = sqliteTable("quotes", {
   beta: real("beta"),
   marketStatus: text("market_status"),
   asOf: text("as_of"),
-  observedAtMs: integer("observed_at_ms"),
+  observedAtMs: integer("observed_at_ms"), // 报价观测时间（ms）：经 market-evidence 校验后写入
   sourceUrl: text("source_url"),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
@@ -46,20 +46,23 @@ export const dailyBars = sqliteTable("daily_bars", {
   close: real("close").notNull(),
   high: real("high"),
   low: real("low"),
-  verifiedAtMs: integer("verified_at_ms"),
+  verifiedAtMs: integer("verified_at_ms"), // 日线经证据校验（冲突剔除/日期截断）后写入的时间（ms）
 });
 
 // 计算指标（回撤 / 均线 / RSI），刷新时由日线确定性计算
 export const indicators = sqliteTable("indicators", {
   symbol: text("symbol").primaryKey(),
-  dd52: real("dd52"), // 距 52 周高回撤 %
+  dd52: real("dd52"), // 距 52 周高回撤 %（52 周窗口按日历日期截取：as_of 往前 364 天）
+  dd252: real("dd252"), // 距近 252 个交易日高点回撤 %
   dd20: real("dd20"),
   dd60: real("dd60"),
+  support: real("support"), // 近期参考支撑位（MA/前期低点中现价下方最近者，非预测）
+  resistance: real("resistance"), // 近期参考压力位（MA/前期高点中现价上方最近者，非预测）
   ma20: real("ma20"),
   ma50: real("ma50"),
   ma200: real("ma200"),
   rsi14: real("rsi14"),
-  quoteObservedAtMs: integer("quote_observed_at_ms"),
+  quoteObservedAtMs: integer("quote_observed_at_ms"), // 本行指标所依据报价的观测时间（ms），与 quotes.observed_at_ms 对齐
   tier: integer("tier").notNull().default(0), // 0 无 / 1 轻度5 / 2 关注10 / 3 重点15 / 4 深度20 / 5 重大30
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
@@ -116,6 +119,78 @@ export const alerts = sqliteTable("alerts", {
     .default("info"),
   title: text("title").notNull(),
   detail: text("detail").notNull().default(""),
+  // 预警生命周期：eventType 区分盘中触发 / 收盘状态 / 风险恢复三类事件；
+  // status 为 active（触发中）/ recovered（已恢复）/ watching（观察中）；
+  // stateKey 关联 alert_state 状态机键，用于更新峰值与当前值。
+  eventType: text("event_type").notNull().default("intraday"),
+  status: text("status").notNull().default("active"),
+  stateKey: text("state_key"),
+  firstTriggeredAt: integer("first_triggered_at", { mode: "timestamp_ms" }),
+  peakValue: real("peak_value"),
+  currentValue: real("current_value"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// 基本面与估值（搜索提炼，逐字来自公开来源；取不到为 null 显示不可用）。
+// PE/EPS/营收写入前必须通过确定性校验（期间标注、合理区间、PE≈价格/EPS(TTM)
+// 交叉验算、无财报事件时连续两次变化幅度），未通过的字段写 null 并把原因
+// 记入 pe_note / quality_note 与 refresh_runs 数据质量日志，宁可不可用不写错。
+export const fundamentals = sqliteTable("fundamentals", {
+  symbol: text("symbol").primaryKey(),
+  pe: real("pe"), // 当前 PE（仅存通过校验的值）
+  forwardPe: real("forward_pe"), // Forward PE
+  pePercentile: real("pe_percentile"), // 历史 PE 分位（0-100），来源未明确给出则为 null
+  earningsSummary: text("earnings_summary"), // 最近财报核心指标（营收/净利润/EPS，含期间标注）
+  guidance: text("guidance"), // 公司指引（原文提炼）
+  estimateChange: text("estimate_change"), // 未来盈利预期变化（原文提炼）
+  source: text("source").notNull().default(""),
+  asOf: text("as_of"),
+  // 校验元数据（第一轮自主改进 IMP-002）
+  pePeriod: text("pe_period"), // PE 期间标注（如 TTM），缺失则 PE 不可用
+  peSource: text("pe_source"), // PE 的具体来源标注
+  peValid: integer("pe_valid").notNull().default(1), // 1=已通过校验 / 0=未通过（pe 已置 null）
+  peNote: text("pe_note"), // PE 未通过校验的原因
+  epsPeriod: text("eps_period"), // 最近财报 EPS 的期间标注（季度/TTM/年度）
+  qualityNote: text("quality_note"), // 本标的最近一次数据质量判定说明
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// 系统演进任务池（第一轮自主改进 IMP-005）：每条改进记录编号、标题、状态、
+// 优先级、影响、证据、方案、验收标准、实施结果与发现时间；由代码在表为空
+// 或缺条目时按编号补种（onConflictDoNothing，不覆盖已有状态）。
+export const evolutionItems = sqliteTable("evolution_items", {
+  code: text("code").primaryKey(), // IMP-001 …
+  title: text("title").notNull(),
+  status: text("status").notNull().default("待办"), // 已部署 / 待办 / 进行中 / 观察中
+  priority: text("priority").notNull().default("中"), // 高 / 中 / 低
+  impact: text("impact").notNull().default(""),
+  evidence: text("evidence").notNull().default(""),
+  plan: text("plan").notNull().default(""),
+  acceptance: text("acceptance").notNull().default(""),
+  result: text("result").notNull().default(""),
+  discoveredAt: text("discovered_at").notNull().default(""), // YYYY-MM-DD
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// 投资判断跟踪：每次报告生成的关注判断（或手动记录）写入一条，后续按
+// 日线确定性计算判断后 1/5/20 个交易日的涨跌幅，评估判断有效性。
+export const judgments = sqliteTable("judgments", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  symbol: text("symbol").notNull(),
+  content: text("content").notNull(),
+  basisPrice: real("basis_price"), // 判断当日依据价格（收盘价）
+  basisDd: real("basis_dd"), // 判断当日距 52 周高回撤 %
+  judgedDate: text("judged_date").notNull(), // YYYY-MM-DD（美东会话日期）
+  source: text("source").notNull().default("report"), // report / manual
+  ret1d: real("ret_1d"),
+  ret5d: real("ret_5d"),
+  ret20d: real("ret_20d"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -152,7 +227,7 @@ export const earnings = sqliteTable("earnings", {
 // 日报 / 周报
 export const reports = sqliteTable("reports", {
   id: integer("id").primaryKey({ autoIncrement: true }),
-  kind: text("kind", { enum: ["daily", "weekly"] }).notNull(),
+  kind: text("kind", { enum: ["daily", "weekly", "premarket"] }).notNull(),
   period: text("period").notNull(),
   title: text("title").notNull(),
   content: text("content").notNull(),
@@ -182,6 +257,10 @@ export const alertState = sqliteTable("alert_state", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+// ---------- 投资计划 / 风险信号 / 邮件队列（Codex 首版合并，2026-11-27） ----------
+// 邮件只做队列 + 领取模式：Action 内不发邮件，实际发送由主助手经 Gmail
+// 连接器执行并回写结果（recordInvestmentMail / confirmInvestmentMail）。
 
 export const investmentPlans = sqliteTable("investment_plans", {
   symbol: text("symbol").primaryKey(),
@@ -245,7 +324,6 @@ export const investmentSignals = sqliteTable("investment_signals", {
   riskStartedAt: integer("risk_started_at"),
   mailId: text("mail_id").references(() => investmentMail.id),
 });
-
 
 export const investmentHeartbeats = sqliteTable("investment_heartbeats", {
   job: text("job", { enum: ["price", "halt", "sec", "mail"] }).primaryKey(),

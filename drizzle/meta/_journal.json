@@ -26,15 +26,29 @@
     {
       "idx": 3,
       "version": "6",
-      "when": 1795780000000,
-      "tag": "0004_investment_signals_and_mail",
+      "when": 1795702362665,
+      "tag": "0004_p0_calendar_window_index_verify_fundamentals_judgments_alert_lifecycle",
       "breakpoints": true
     },
     {
       "idx": 4,
       "version": "6",
-      "when": 1795780100000,
-      "tag": "0005_market_evidence_and_risk_health",
+      "when": 1795751335114,
+      "tag": "0005_fix_groups_fundamentals_validation_evolution_items",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1795768116019,
+      "tag": "0006_investment_plans_signals_and_mail_queue",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1795768116019,
+      "tag": "0007_market_evidence_columns_and_legacy_backfill",
       "breakpoints": true
     }
   ]
